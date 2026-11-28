@@ -4,7 +4,7 @@ A transport-agnostic thermal-printer protocol core written in Rust, with native
 iOS/macOS and Android wrappers. It prints photos to two 384-dot Bluetooth
 printers:
 
-- **CTP500 / CorePrint** — an ISSC/BM70 transparent BLE UART that speaks ESC/POS.
+- **CTP500 / CorePrint** — an ISSC/BM70 transparent BLE UART that speaks an adjacent language to ESC/POS.
 - **Luck Jingle S1** (`DP_S1_…`) — a LuckPrinter-family device with the
   `10 FF …` control framing and ESC/POS `GS v 0` raster data.
 
