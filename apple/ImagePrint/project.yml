@@ -1,0 +1,52 @@
+name: ImagePrint
+options:
+  bundleIdPrefix: com.ctp500print
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: F6Q9WB4KR2
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    ENABLE_BITCODE: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_OBJC_BRIDGING_HEADER: Sources/CTP500-Bridging-Header.h
+    LIBRARY_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(SRCROOT)/../../rust/target/aarch64-apple-ios/release"
+    OTHER_LDFLAGS:
+      - "$(inherited)"
+      - "$(SRCROOT)/../../rust/target/aarch64-apple-ios/release/libctp500.a"
+targets:
+  ImagePrint:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ctp500print.ImagePrint
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "Scans for and prints to the CTP500 / S1 thermal printers."
+        INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription: "Scans for and prints to the CTP500 / S1 thermal printers."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Selects a photo to dither and print."
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+    preBuildScripts:
+      - name: Build Rust FFI
+        basedOnDependencyAnalysis: false
+        script: |
+          export PATH=/opt/homebrew/opt/rustup/bin:$PATH
+          cd "$SRCROOT/../../rust"
+          cargo build -p ctp500-ffi --release --target aarch64-apple-ios
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Image Print
+        UILaunchScreen: {}
+        NSBluetoothAlwaysUsageDescription: "Scans for and prints to the CTP500 / S1 thermal printers."
+        NSBluetoothPeripheralUsageDescription: "Scans for and prints to the CTP500 / S1 thermal printers."
+        NSPhotoLibraryUsageDescription: "Selects a photo to dither and print."

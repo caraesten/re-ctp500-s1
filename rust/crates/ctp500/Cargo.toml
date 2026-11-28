@@ -1,0 +1,9 @@
+[package]
+name = "ctp500"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CorePrint / CTP500 thermal printer protocol"
+
+[dependencies]
+escpos = { version = "0.20", default-features = false, features = ["std"] }

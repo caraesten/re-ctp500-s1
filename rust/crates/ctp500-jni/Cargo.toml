@@ -1,0 +1,14 @@
+[package]
+name = "ctp500-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JNI bridge for the CTP500 Rust core (Android)"
+
+[lib]
+name = "ctp500_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+ctp500 = { path = "../ctp500", package = "ctp500" }
+jni = { version = "0.21", default-features = false }

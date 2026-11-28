@@ -1,0 +1,13 @@
+[package]
+name = "ctp500-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C ABI for the CTP500 protocol (iOS/macOS/Android)"
+
+[lib]
+name = "ctp500"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+ctp500 = { path = "../ctp500", package = "ctp500" }

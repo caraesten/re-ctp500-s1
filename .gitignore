@@ -1,0 +1,16 @@
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+
+# Local reverse-engineering artifacts: APKs, decompiled sources, REA output
+/reverse-engineering/
+
+# Rust build output
+rust/target/
+
+# Xcode build output
+apple/*/build/
+
+# Compiled macOS example
+apple/CTP500Kit/ctp500kit

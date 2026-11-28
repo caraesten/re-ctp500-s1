@@ -1,0 +1,8 @@
+[package]
+name = "ctp500-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ctp500 = { path = "../ctp500" }
