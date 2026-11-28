@@ -6,13 +6,16 @@
 //! * status query `10 FF 40` → one status byte,
 //! * density `10 FF 10 00 <0..2>` → `OK`,
 //! * wake = 12 zero bytes,
-//! * start `10 FF F1 03`, stop `10 FF F1 45` → `OK`,
+//! * start `10 FF F1 03`, stop `10 FF F1 45`,
 //! * raster = ESC/POS `GS v 0` (`1D 76 30 00 …`), 48 bytes/row, MSB-first,
 //! * feed = `1B 4A n` dots.
 //!
 //! The S1 printhead is 384 dots / 48 bytes wide. Send a page as **one**
 //! `GS v 0` command: splitting it into 255-row blocks causes visible blank
-//! bands. DP_S1 models use a final feed of 112 dots.
+//! bands. With one full-page command the printer may answer `OK` or `AA`
+//! before the stop command is written, and the stop itself may get no reply;
+//! callers must not discard the reply that arrives after the last raster
+//! chunk. Feed differs by model: `PPS1` 80 dots, `DP_S1` 112, H models 144.
 
 use crate::raster::{encode_gs_v0, MonoImage};
 
@@ -20,8 +23,12 @@ use crate::raster::{encode_gs_v0, MonoImage};
 pub const WIDTH_DOTS: u32 = 384;
 /// S1 printhead width in bytes (`384 / 8`).
 pub const WIDTH_BYTES: usize = 48;
-/// Vendor `DP_S1` final feed, in dots.
+/// `PPS1` final feed, in dots.
+pub const PPS1_FEED_DOTS: u16 = 80;
+/// `DP_S1` final feed, in dots.
 pub const DP_S1_FEED_DOTS: u16 = 112;
+/// H-family final feed, in dots.
+pub const H_FEED_DOTS: u16 = 144;
 /// Maximum raster height accepted by `GS v 0`'s 16-bit height field.
 pub const MAX_RASTER_ROWS: usize = u16::MAX as usize;
 
@@ -46,7 +53,8 @@ pub fn enable() -> Vec<u8> {
     vec![0x10, 0xFF, 0xF1, 0x03]
 }
 
-/// `10 FF F1 45`: end-of-print; replies `OK` once the page has printed.
+/// `10 FF F1 45`: end-of-print. Firmware may confirm with `OK`/`AA` before
+/// this command is sent; the stop itself may get no reply.
 pub fn stop() -> Vec<u8> {
     vec![0x10, 0xFF, 0xF1, 0x45]
 }

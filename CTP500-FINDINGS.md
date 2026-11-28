@@ -96,10 +96,10 @@ Live `FF03` traffic (`01 0a`, `01 01`, `02 64 00`) is **credit flow control**, n
 | Wake | 12 zero bytes | — |
 | Start print (Lujiang) | `10 FF F1 03` | — |
 | Raster | `1D 76 30 00 30 00 yL yH …` | `GS v 0`, 48 bytes/row, MSB-first, 1 = black |
-| Feed | `1B 4A n` | — |
-| End print | `10 FF F1 45` | `OK` (or lone `AA`) when the page has printed |
+| Feed | `1B 4A n` | `n = 80` PPS1, `112` DP_S1, `144` H models |
+| End print | `10 FF F1 45` | `OK`/`AA` may arrive before stop; stop may be silent |
 
-**Important:** send a page as **one** `GS v 0` command. Splitting a page into 255-row raster blocks produces visible blank bands on the S1; one full-page raster prints cleanly. `DP_S1` uses a final feed of **112 dots**. Do not close the BLE link at the density command's `OK`; wait for the end command's completion.
+**Important:** send a page as **one** `GS v 0` command. Splitting a page into 255-row raster blocks produces visible blank bands on the S1; one full-page raster prints cleanly. `DP_S1` uses a final feed of **112 dots**. Do not close the BLE link at the density command's `OK`; wait for print completion. With one full-page raster the completion reply can arrive before `10 FF F1 45` is sent, so replies must not be cleared between the last raster chunk and stop.
 
 Live iPhone run on `DP_S1_62F9_BLE` (density 1, 384×220 demo, 10,596 bytes):
 
@@ -290,10 +290,10 @@ byte layout remains documented in section 7 for reference.
 - applies contrast adjustment and dithers with Rust `ctp500_floyd_steinberg` (default) or `ctp500_atkinson`,
 - calls Rust `ctp500_encode_image_job` for CTP500 or `ctp500_s1_image_job` for S1,
 - auto-selects the `FF00/FF02` transport for S1 and the ISSC `49535343-8841-…` transport for CTP500,
-- for S1: sends density → wake → start → one full-page raster → 112-dot feed → stop, clears stale replies before the stop phase, and waits for the final `OK` before reporting completion,
+- for S1: sends density → wake → start → one full-page raster → 112-dot feed → stop; discards earlier replies just before the last raster chunk, then accepts `OK`/`AA` from that point through stop (the stop command may get no reply); decodes `FF03` credits/packet limit for chunk sizing and aborts on `FF01` `FF xx` errors,
 - chunks the job into BLE writes and prints.
 
-**Confirmed live on both printers:** the 384×220 demo image printed on `DP_S1_62F9_BLE` and on `CorePrint-85A8`. Floyd–Steinberg is now the default because Atkinson’s 6/8 error diffusion produces visibly sparser, lower-detail dots on the S1. The app now exposes S1 density (`10 FF 10 00 0/1/2`) and builds one full-page raster per page. The S1 path completed on a live run: density `OK` (`4f 4b`), then final `AA` on `FF01` after the stop command. The light/medium/dark darkness comparison still needs paper-level testing.
+**Confirmed live on both printers:** the 384×220 demo image printed on `DP_S1_62F9_BLE` and on `CorePrint-85A8`. Floyd–Steinberg is now the default because Atkinson’s 6/8 error diffusion produces visibly sparser, lower-detail dots on the S1. The app now exposes S1 density (`10 FF 10 00 0/1/2`) and builds one full-page raster per page. The S1 path completed on a live run: density `OK` (`4f 4b`), then final `AA` on `FF01`. The light/medium/dark darkness comparison still needs paper-level testing.
 
 Confirmed live from the iPhone:
 

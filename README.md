@@ -21,11 +21,13 @@ Live behavior is documented in [`CTP500-FINDINGS.md`](CTP500-FINDINGS.md).
 | CTP500 prints `GS v 0` raster jobs (`1D 76 30 00 …`) | confirmed on hardware |
 | CTP500 text framing is accepted but has not physically printed | raster-only app |
 | S1 BLE write path is service `FF00`, characteristic `FF02` | confirmed on hardware |
-| S1 protocol replies arrive on `FF01` (`OK`, `AA`, error bytes) | confirmed on hardware |
+| S1 protocol replies arrive on `FF01` (`OK`, `AA`, error bytes) | live `OK`/`AA`; error bytes from reference |
 | S1 `FF03` is credit/packet flow control, not a status channel | confirmed on hardware |
 | S1 prints `GS v 0` raster pages with `10 FF 10 00 n` density | live `OK`; bytes from reference source |
 | S1 start/stop are `10 FF F1 03` / `10 FF F1 45`; completion is `OK` or `AA` | reference source + live `AA` |
+| S1 completion may arrive before stop; stop itself may get no reply | `s1print` field notes + reply ordering |
 | S1 pages must be one full-page raster, not 255-row blocks | live blank-band comparison + reference |
+| S1 `FF xx` replies mean paper/cover/heat/battery errors and abort the job | vendor SDK + `s1print` field notes |
 
 ## How it works
 
@@ -81,13 +83,19 @@ HV=V1.0A,SV=V1.30,VOLT=8321mv,DPI=384,
 10 FF F1 03                      start
 1D 76 30 00 30 00 hL hH rows     one full-page GS v 0 raster
 1B 4A 70                         final feed (112 dots on DP_S1)
-10 FF F1 45                      stop; replies OK once printed
+10 FF F1 45                      stop; OK/AA may already have arrived
 ```
 
-The app sends the page body first, clears stale acknowledgements, then sends the
-stop command as a separate phase. It waits for the final `OK` or lone `AA`
-before reporting success. The density acknowledgement is not treated as print
-completion.
+The app sends the whole page, discards earlier body replies just before the
+last raster chunk, then accepts `OK` or a lone `AA` from that point through the
+stop command. With one full-page raster the printer can acknowledge before
+stop, and stop itself may get no reply, so the app does not require a post-stop
+reply. The density acknowledgement is not treated as print completion.
+
+`FF03` notifications are decoded as flow control: `01 NN` adds packet credits
+and `02 LL HH` sets the payload limit. The app uses the announced packet limit
+for BLE chunk sizing. `FF01` replies beginning `FF` abort the job (out of paper,
+cover open, overheated, low battery).
 
 ## Repository layout
 
@@ -160,9 +168,13 @@ unlocked for `devicectl` launch.
 - **Contrast is applied before dithering.** The UI exposes a `0.80–2.00` S-curve
   around mid-gray; the default is `1.15`.
 - **One S1 raster command per page.** Splitting into 255-row blocks causes
-  visible blank bands.
-- **BLE writes are paced.** The app chunks writes to the peripheral's negotiated
-  maximum and pumps them serially with response.
+  visible blank bands. Blank space is encoded as raster rows, not `ESC J`
+  feed commands, so margins cannot shift independently of the image.
+- **BLE writes are paced.** The app decodes `FF03` credits/packet limit, chunks
+  writes to the announced payload limit, and pumps them serially with response.
+- **S1 completion ordering matters.** Replies are cleared just before the last
+  raster chunk, not between that chunk and stop. A completion reply can arrive
+  before stop; the stop command may be silent.
 
 ## Third-party libraries and frameworks
 
@@ -266,6 +278,7 @@ vendored from them.
 | [`s1print` PROTOCOL.md](https://github.com/MarvinQuevedo/s1print/blob/main/docs/PROTOCOL.md) | MIT | status, density, start/stop, raster bytes |
 | [`s1print` LUCKPRINTER_SDK.md](https://github.com/MarvinQuevedo/s1print/blob/main/docs/LUCKPRINTER_SDK.md) | MIT | LuckPrinter family framing, DP_S1 112-dot final feed |
 | [`s1print` PAPER.md](https://github.com/MarvinQuevedo/s1print/blob/main/docs/PAPER.md) | MIT | one full-page raster; wait for final `OK` |
+| [`s1print` FIELD_NOTES.md](https://github.com/MarvinQuevedo/s1print/blob/main/docs/FIELD_NOTES.md) | MIT | reply ordering, `FF03` credit pacing, error abort, no `ESC J` blank-row feed |
 | [`0xMH/fichero-printer`](https://github.com/0xMH/fichero-printer) | MIT | AiYin/LuckPrinter sibling command set |
 | [`escpos` crate](https://crates.io/crates/escpos/0.20.2) | MIT | ESC/POS command construction |
 | [`python-escpos`](https://github.com/python-escpos/python-escpos) | MIT | comparison of generic ESC/POS density/speed commands (not used at runtime) |

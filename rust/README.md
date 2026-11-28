@@ -60,8 +60,12 @@ cargo fmt --check
 - Wake: 12 zero bytes.
 - Start: `10 FF F1 03`.
 - Raster: `1D 76 30 00 …`; send one full page (255-row blocks cause bands).
-- Feed: `1B 4A n`; DP_S1 uses 112 dots after a page.
-- Stop: `10 FF F1 45` → `OK`.
+- Feed: `1B 4A n`; `PPS1` 80 dots, `DP_S1` 112, H models 144.
+- Stop: `10 FF F1 45`. With one full-page raster, `OK`/`AA` may arrive
+  before stop, and stop may get no reply. Do not clear the reply buffer between
+  the last raster chunk and stop.
+- Flow control: `FF03` `01 NN` adds packet credits; `02 LL HH` sets the payload
+  limit. `FF01` replies beginning `FF` are printer errors.
 
 The S1 builders live in `crates/ctp500/src/s1.rs` and are exposed as
 `ctp500_s1_status_request`, `ctp500_s1_density`, and `ctp500_s1_image_job`.

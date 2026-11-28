@@ -19,10 +19,14 @@ The two printers use different job framing:
   end `0A 0A 0A 9A`.
 - **S1:** density `10 FF 10 00 0/1/2` → wake → `10 FF F1 03` → **one**
   full-page `GS v 0` → 112-dot feed → `10 FF F1 45`.
-  The app clears stale replies and waits for the final completion before
-  reporting success. Live completion was a lone `AA` on `FF01`; ASCII `OK` is
-  also accepted. Splitting an S1 page into 255-row blocks causes visible blank
-  bands, so it is intentionally one raster command per page.
+  Replies are discarded just before the last raster chunk. Completion (`OK` or
+  lone `AA`) may arrive before stop, and stop may get no reply, so the app
+  accepts a completion from that point through stop instead of requiring a
+  post-stop reply. Live completion was a lone `AA` on `FF01`. Splitting an S1
+  page into 255-row blocks causes visible blank bands, so it is intentionally
+  one raster command per page.
+  `FF03` `01 NN`/`02 LL HH` is decoded as credits/packet size; `FF01` `FF xx`
+  aborts with out-of-paper/cover/heat/battery errors.
 
 The S1 density picker (Light / Medium / Dark) maps directly to the LuckPrinter
 density frame. It is hidden for CTP500, whose APK energy/quality frames are

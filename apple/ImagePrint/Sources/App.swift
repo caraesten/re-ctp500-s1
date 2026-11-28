@@ -175,11 +175,16 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     var autoConnectTried = false
     var transportChosen = false
 
-    // S1 needs a separate stop phase so the density acknowledgment is not
-    // mistaken for the final print-complete acknowledgment.
-    var s1StopData: Data?
+    // S1 completion can arrive before the stop command is sent. Replies are
+    // discarded just before the final raster chunk, then any `OK`/`AA` from
+    // that point through the stop command completes the job.
+    var s1ClearAt = 0
+    var s1ChunkIndex = 0
     var s1AwaitCompletion = false
+    var s1CompletionSeen = false
     var s1CompletionTimer: DispatchWorkItem?
+    var s1PacketLimit: Int?
+    var s1Credits = 0
 
     override init() {
         super.init()
@@ -235,10 +240,8 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         notifyChars.removeAll()
         txQueue.removeAll()
         txBusy = false
-        s1StopData = nil
-        s1AwaitCompletion = false
-        s1CompletionTimer?.cancel()
-        s1CompletionTimer = nil
+        resetS1JobState()
+        resetS1Flow()
         transportChosen = false
         family = .unknown
         central.connect(p, options: nil)
@@ -265,13 +268,25 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         notifyChars.removeAll()
         txQueue.removeAll()
         txBusy = false
-        s1StopData = nil
-        s1AwaitCompletion = false
-        s1CompletionTimer?.cancel()
-        s1CompletionTimer = nil
+        resetS1JobState()
+        resetS1Flow()
         busy = false
         transportChosen = false
         family = .unknown
+    }
+
+    func resetS1JobState() {
+        s1CompletionTimer?.cancel()
+        s1CompletionTimer = nil
+        s1ClearAt = 0
+        s1ChunkIndex = 0
+        s1AwaitCompletion = false
+        s1CompletionSeen = false
+    }
+
+    func resetS1Flow() {
+        s1PacketLimit = nil
+        s1Credits = 0
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -364,12 +379,30 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         append("RX \(characteristic.uuid.uuidString): \(hex)")
 
         guard family == .s1 else { return }
+        let uuid = characteristic.uuid.uuidString.uppercased()
+        if uuid.hasPrefix("FF03") {
+            // FF03 is flow control, never a reply: 01 NN adds credits and
+            // 02 LL HH sets the maximum packet payload.
+            if data.count >= 2, data[data.startIndex] == 0x01 {
+                let added = Int(data[data.startIndex + 1])
+                s1Credits = min(255, s1Credits + added)
+                append("S1 credits +\(added) (total \(s1Credits))")
+                pump()
+            } else if data.count >= 3, data[data.startIndex] == 0x02 {
+                s1PacketLimit = Int(data[data.startIndex + 1]) |
+                    (Int(data[data.startIndex + 2]) << 8)
+                append("S1 packet limit \(s1PacketLimit ?? 0)")
+            }
+            return
+        }
         if let problem = s1PrinterError(data) {
             finishS1Failure(problem)
             return
         }
         if s1AwaitCompletion, isS1Completion(data) {
-            finishS1Success()
+            s1CompletionSeen = true
+            append("S1 completion reply")
+            if txQueue.isEmpty, !txBusy { finishS1Success() }
         }
     }
 
@@ -385,25 +418,23 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
     }
 
-    /// Stop answers `OK`, or a lone `0xAA` on some firmware.
+    /// `OK`, or a lone `0xAA` on some firmware. With one raster command this
+    /// can arrive before `10 FF F1 45`; the stop itself may get no reply.
     func isS1Completion(_ data: Data) -> Bool {
         data == Data([0xAA]) || data.range(of: Data("OK".utf8)) != nil
     }
 
     func startS1CompletionTimer() {
-        s1CompletionTimer?.cancel()
+        guard s1CompletionTimer == nil else { return }
         let item = DispatchWorkItem { [weak self] in
-            self?.finishS1Failure("timed out waiting for S1 final OK")
+            self?.finishS1Failure("timed out waiting for S1 print completion")
         }
         s1CompletionTimer = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: item)
     }
 
     func finishS1Success() {
-        s1CompletionTimer?.cancel()
-        s1CompletionTimer = nil
-        s1AwaitCompletion = false
-        s1StopData = nil
+        resetS1JobState()
         txQueue.removeAll()
         txBusy = false
         busy = false
@@ -411,10 +442,7 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func finishS1Failure(_ message: String) {
-        s1CompletionTimer?.cancel()
-        s1CompletionTimer = nil
-        s1AwaitCompletion = false
-        s1StopData = nil
+        resetS1JobState()
         txQueue.removeAll()
         txBusy = false
         busy = false
@@ -529,29 +557,45 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func send(_ bytes: [UInt8], to p: CBPeripheral, char c: CBCharacteristic) {
         guard !bytes.isEmpty else { return }
+        resetS1JobState()
         let maxLen = max(20, min(180, p.maximumWriteValueLength(for: .withResponse)))
         txQueue = chunk(bytes, maxLen: maxLen)
-        s1StopData = nil
-        s1AwaitCompletion = false
         busy = true
         append("TX \(bytes.count) bytes in \(txQueue.count) chunks → \(c.uuid.uuidString)")
         txBusy = false
         pump()
     }
 
-    /// Send the S1 page body first, then clear stale acknowledgments and send
-    /// the last four bytes (`10 FF F1 45`) as its own phase. The final `OK`
-    /// is the only completion signal.
+    /// Send the whole S1 page, including `10 FF F1 45`. Replies are discarded
+    /// just before the last raster chunk: with one full-page `GS v 0`, the
+    /// printer can answer `OK` before stop is sent and stop may get no reply.
     func sendS1(_ bytes: [UInt8], to p: CBPeripheral, char c: CBCharacteristic) {
-        guard bytes.count > 4 else { return }
-        let body = Array(bytes.dropLast(4))
-        let stop = Data(bytes.suffix(4))
-        let maxLen = max(20, min(180, p.maximumWriteValueLength(for: .withResponse)))
-        txQueue = chunk(body, maxLen: maxLen)
-        s1StopData = stop
+        let rasterStart = 21 // density(5) + wake(12) + enable(4)
+        guard bytes.count > rasterStart + 8 + 4 else { return }
+        s1CompletionTimer?.cancel()
+        s1CompletionTimer = nil
+        let negotiated = max(20, p.maximumWriteValueLength(for: .withResponse))
+        let maxLen = max(20, min(negotiated, s1PacketLimit ?? negotiated))
+        let chunks = chunk(bytes, maxLen: maxLen)
+
+        let widthBytes = Int(bytes[rasterStart + 4]) |
+            (Int(bytes[rasterStart + 5]) << 8)
+        let rows = Int(bytes[rasterStart + 6]) |
+            (Int(bytes[rasterStart + 7]) << 8)
+        let rasterEnd = rasterStart + 8 + widthBytes * rows
+        guard rasterEnd <= bytes.count, !chunks.isEmpty else {
+            append("S1 job bytes are malformed")
+            return
+        }
+        let clearAt = min(chunks.count - 1, (rasterEnd - 1) / maxLen)
+
+        txQueue = chunks
+        s1ClearAt = clearAt
+        s1ChunkIndex = 0
         s1AwaitCompletion = false
+        s1CompletionSeen = false
         busy = true
-        append("TX S1 \(bytes.count) bytes (\(txQueue.count) body chunks + stop) → \(c.uuid.uuidString)")
+        append("TX S1 \(bytes.count) bytes (\(chunks.count) chunks, packet \(maxLen), clear before chunk \(clearAt)) → \(c.uuid.uuidString)")
         txBusy = false
         pump()
     }
@@ -561,20 +605,32 @@ final class PrintModel: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard let p = peripheral, let c = writeChar else { return }
 
         if txQueue.isEmpty {
-            if family == .s1, !s1AwaitCompletion, let stop = s1StopData {
-                // Discard the density `OK` and any earlier body replies.
-                s1StopData = nil
-                s1AwaitCompletion = true
-                txQueue = [stop]
-                append("S1 body sent; stop sent; waiting for final OK")
-                startS1CompletionTimer()
+            if family == .s1 {
+                if s1AwaitCompletion {
+                    if s1CompletionSeen {
+                        finishS1Success()
+                    } else {
+                        startS1CompletionTimer()
+                    }
+                } else if busy {
+                    finishS1Failure("S1 job ended before the completion phase")
+                }
             } else {
-                if family != .s1 { busy = false }
-                return
+                busy = false
             }
+            return
+        }
+
+        if family == .s1, s1ChunkIndex == s1ClearAt {
+            // Drop earlier body/block replies, but never clear between the
+            // final raster chunk and stop: that is where completion arrives.
+            s1CompletionSeen = false
+            s1AwaitCompletion = true
+            append("S1: replies cleared before last raster chunk")
         }
 
         let data = txQueue.removeFirst()
+        s1ChunkIndex += 1
         txBusy = true
         p.writeValue(data, for: c, type: .withResponse)
     }
